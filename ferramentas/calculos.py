@@ -1,62 +1,43 @@
 #!/usr/bin/env python3
-"""Contas do drone: peso, centro de gravidade, potência, autonomia e folgas. Só usa a biblioteca padrão."""
+"""Peso, equilíbrio, força e tempo de voo do minidrone. Só usa a biblioteca padrão."""
 import math
-
-# --- geometria (mm); x = direita, y = frente, z = cima; z=0 no eixo dos braços ---
-DIAG = 300                 # entre motores opostos
+DIAG = 120.0                 # mm entre motores opostos
 RM = DIAG/2
-MOTOR_XY = RM/math.sqrt(2)
-HELICE = 152.4             # 6 pol
-TUBO_D, TUBO_DI = 10.0, 8.0
-TUBO_INI, TUBO_FIM = 27.0, 138.0
-TUBO_L = TUBO_FIM - TUBO_INI
-Z_HELICE = 33
-
-# --- massas: nome -> (g, y, z). *pecas impressas: ver pecas.py ---
+XY = RM/math.sqrt(2)
+HELICE = 65.0
+EMPUXO = 30.0                # g por motor 8520 com hélice de 65 mm (valor usado pelo simulador do Flix)
+AMP_MAX = 2.0                # A por motor no máximo: estimativa para 8520 a ~3,6 V
+ESP_A = 0.15
+BAT_MAH, USAVEL = 650, 0.8
+# nome: (g, x, y, z) em mm; y = frente, z = cima, 0 = topo da placa central
 MASSAS = {
-    "motores (4 x 30 g)":            (120, 0, 20),
-    "hélices (4)":                   (20, 0, 33),
-    "tubos de carbono (4)":          (20, 0, 0),
-    "controladora + ESC 4 em 1":     (45, 0, 22),
-    "bateria 4S 5000 mAh":           (500, -13.5, 66),
-    "câmera de ação":                (125, 74, -10),
-    "câmera FPV":                    (10, 60, 27),
-    "transmissor de vídeo + antena": (20, -60, 20),
-    "GPS com bússola":               (12, -102, 104),
-    "receptor + antena":             (4, -50, 14),
-    "fios, XT60, capacitor":         (55, -15, 15),
-    "parafusos e espaçadores":       (60, 0, 5),
-    "cinta, velcro, borrachas":      (20, 0, 45),
-    "peças impressas":               (290, 0, 2),
+    "4 motores 8520":        (20.0, 0, 0, -9),
+    "4 hélices":             (2.0, 0, 0, 5),
+    "corpo impresso":        (13.5, 0, 0, -5),
+    "ponte da placa":        (2.5, 0, 0, 8),
+    "ESP32 D1 Mini":         (6.0, 0, 0, 13),
+    "sensor GY-521":         (2.0, 0, 0, 3),
+    "transistores e fios":   (6.0, 0, 0, 2),
+    "bateria 650 mAh 1S":    (18.0, 0, 0, -9),
+    "elásticos e fita":      (1.0, 0, 0, -5),
 }
-
-# --- motor 2306 2400 KV + hélice 6x3,5, ensaio miniquadtestbench (g, W) a ~16 V ---
-ENSAIO = [(532, 133), (957, 304), (1461, 580)]
-EMPUXO_MAX = 1461
-K = sum(p/t**1.5 for t, p in ENSAIO)/len(ENSAIO)      # P = K*T^1,5
-FOLGA_K = 1.15             # abaixo do menor ponto medido e com ar turbulento: 15% pior
-ELETRONICA_W = 12          # controladora, GPS, rádio, câmera e transmissor de vídeo
-BATERIA_WH = 5.0*14.8
-USAVEL = 0.80
-
-def massa(): return sum(m for m, _, _ in MASSAS.values())
-def cg():
-    m = massa(); return tuple(sum(v[0]*v[i] for v in MASSAS.values())/m for i in (1, 2))
-def pairado_w(m=None):
-    return 4*FOLGA_K*K*((m or massa())/4)**1.5 + ELETRONICA_W
-def autonomia_min(m=None): return BATERIA_WH*USAVEL/pairado_w(m)*60
-
+CAMERA = {"ESP32-CAM": (10.0, 0, 30, 31), "suporte da câmera": (2.0, 0, 25, 18)}
+def massa(cam=False): return sum(v[0] for v in MASSAS.values()) + (sum(v[0] for v in CAMERA.values()) if cam else 0)
+def acel(cam=False): return massa(cam)/(4*EMPUXO)            # fração de acelerador no pairado
+def corrente(cam=False):                                      # I ~ T^1,5
+    return 4*AMP_MAX*acel(cam)**1.5 + ESP_A + (0.25 if cam else 0)
+def minutos(cam=False): return BAT_MAH/1000*USAVEL/corrente(cam)*60
+def inercia(cam=False):
+    itens = dict(MASSAS); itens.update(CAMERA if cam else {})
+    ix = iy = iz = 0.0
+    for n, (g, x, y, z) in itens.items():
+        m = g/1000
+        r2 = (XY/1000)**2 if n.startswith("4 ") else (0.018**2 if n == "corpo impresso" else 0.010**2)
+        ix += m*(r2 + (y*y+z*z)*1e-6); iy += m*(r2 + (x*x+z*z)*1e-6); iz += m*(2*r2 + (x*x+y*y)*1e-6)
+    return ix, iy, iz
 if __name__ == "__main__":
-    m = massa(); y, z = cg()
-    print(f"peso {m} g | CG y {y:+.1f} mm, z {z:+.1f} mm")
-    print(f"empuxo/peso {4*EMPUXO_MAX/m:.1f} | por motor no pairado {m/4:.0f} g ({m/4/EMPUXO_MAX:.0%} do máximo)")
-    print(f"K = {K:.5f}; ajuste x ensaio: " + ", ".join(f"{t} g {K*t**1.5:.0f}/{p} W" for t, p in ENSAIO))
-    w = pairado_w(); print(f"pairado {w:.0f} W, {w/14.8:.1f} A | autonomia com 80% da bateria {autonomia_min():.1f} min")
-    print("folga hélice-hélice (lado)", round(2*MOTOR_XY - HELICE, 1), "mm")
-    d = lambda x, yy: math.hypot(MOTOR_XY-x, MOTOR_XY-yy) - HELICE/2
-    print("folga hélice-bandeja", round(d(38, 55), 1), "| hélice-bateria", round(d(23, 53), 1), "mm (em planta)")
-    I = math.pi/64*(TUBO_D**4 - TUBO_DI**4); braco = RM - 68
-    F = EMPUXO_MAX/1000*9.81
-    print(f"braço: tensão {F*braco*TUBO_D/2/I:.0f} MPa a pleno (carbono aguenta centenas) | "
-          f"frequência ~{math.sqrt(3*70000*I/braco**3*1000/0.060)/2/math.pi:.0f} Hz (engaste ideal)")
-    print("tubo total", 4*TUBO_L, "mm")
+    for cam in (False, True):
+        print(("com câmera" if cam else "sem câmera"), f"| {massa(cam):.0f} g | força/peso {1/acel(cam):.2f} | acelerador parado {acel(cam):.0%} | "
+              f"{corrente(cam):.1f} A | ~{minutos(cam):.1f} min (melhor caso)")
+    print(f"pico {4*AMP_MAX+ESP_A:.1f} A; bateria 25C entrega {BAT_MAH/1000*25:.0f} A | folga entre hélices {2*XY-HELICE:.1f} mm")
+    print("inércia", " ".join(f"{i:.2e}" for i in inercia()))
